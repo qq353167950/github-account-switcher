@@ -70,6 +70,28 @@ public partial class SwitchPage : UserControl, IRefreshable
 
         try
         {
+            // 先向 GitHub 验证账号专属 Chrome 配置中的会话，避免把过期 cookie 写入常用浏览器。
+            StatusLine.Text = $"正在确认 {login} 的浏览器登录状态…";
+            var session = await ChromeSessionScanner.VerifyLoginAsync(
+                account.ChromeUserDataDir, account.Login, ct).ConfigureAwait(true);
+            if (session.Status != BrowserSessionStatus.Valid)
+            {
+                if (session.Status is BrowserSessionStatus.Missing or BrowserSessionStatus.Expired)
+                {
+                    ChromeLauncher.Open(account.ChromeUserDataDir, "https://github.com/login");
+                    StatusLine.Text = $"{session.Detail} 已打开 {login} 的独立 Chrome，请登录 {login} 后返回此处重试切换。";
+                }
+                else if (session.Status == BrowserSessionStatus.AccountMismatch)
+                {
+                    StatusLine.Text = $"账号校验未通过：{session.Detail} 请在独立 Chrome 中切换到 {login} 后重试。";
+                }
+                else
+                {
+                    StatusLine.Text = $"暂时无法确认 {login} 的 GitHub 登录状态：{session.Detail} 本次未执行切换，请检查网络后重试。";
+                }
+                return;
+            }
+
             // --- 1) 命令行认证：有 token 就用 gh 注册/切换 ---
             var token = SecureStore.GetToken(login);
             if (!string.IsNullOrWhiteSpace(token))
