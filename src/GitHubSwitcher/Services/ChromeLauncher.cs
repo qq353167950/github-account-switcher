@@ -23,8 +23,8 @@ public static class ChromeLauncher
     }
 
     /// <summary>
-    /// 用指定账号的登录态仓库打开 Chrome。
-    /// 主要用于添加账号时的临时登录，以及创建 Token 时保持账号会话隔离。
+    /// 用指定账号专属的数据目录打开 Chrome（方案 A：独立窗口）。
+    /// 不同账号用不同 --user-data-dir，Cookie/登录态天然隔离。
     /// </summary>
     public static void Open(string userDataDir, string? url = null)
     {

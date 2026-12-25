@@ -233,7 +233,7 @@ public partial class AddAccountPage : UserControl, IRefreshable
                 ChromeLauncher.Open(_pendingChromeDir, url);
                 BrowserNote.Visibility = Visibility.Visible;
                 BrowserNoteText.Text =
-                    "已打开账号登录用的临时窗口。请在这个窗口里登录要添加的账号（如需换号，点「Use a different account」）。";
+                    "已用该账号的独立窗口打开。请在这个窗口里登录要添加的账号（如需换号，点「Use a different account」）。";
             }
             catch (Exception ex)
             {
@@ -273,7 +273,7 @@ public partial class AddAccountPage : UserControl, IRefreshable
                 $"账号：{user.Login}\n" +
                 $"显示名：{(string.IsNullOrWhiteSpace(user.Name) ? "（未设置）" : user.Name)}\n" +
                 $"提交署名邮箱：{_pendingEmail}\n\n" +
-                "点「保存账号」后，程序会保存该账号的登录态仓库，并注册到命令行凭据库。切换时仍使用同一个日常 Chrome。";
+                "点「保存账号」后，程序会为它建立独立的浏览器窗口，并注册到命令行凭据库。";
             WaitText.Text = "";
         }
         catch (OperationCanceledException)

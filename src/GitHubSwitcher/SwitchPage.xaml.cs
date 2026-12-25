@@ -34,8 +34,8 @@ public partial class SwitchPage : UserControl, IRefreshable
                 Email = a.Email,
                 IsActive = string.Equals(App.Store.Data.ActiveLogin, a.Login, StringComparison.OrdinalIgnoreCase),
                 StatusText = SecureStore.HasToken(a.Login)
-                    ? "同一个 Chrome + 命令行认证均可切换"
-                    : "未保存 token（仅切换同一个 Chrome）"
+                    ? "浏览器窗口 + 命令行认证均可切换"
+                    : "未保存 token（仅切换浏览器窗口）"
             });
         }
 
@@ -70,13 +70,10 @@ public partial class SwitchPage : UserControl, IRefreshable
 
         try
         {
-            // 专属目录只保存该账号的登录态，最终始终切回日常 Chrome。
-            var accountChromeDir = App.Store.EnsureChromeUserDataDir(account);
-
             // 先向 GitHub 验证账号专属 Chrome 配置中的会话，避免把过期 cookie 写入常用浏览器。
             StatusLine.Text = $"正在确认 {login} 的浏览器登录状态…";
             var session = await ChromeSessionScanner.VerifyLoginAsync(
-                accountChromeDir, account.Login, ct).ConfigureAwait(true);
+                account.ChromeUserDataDir, account.Login, ct).ConfigureAwait(true);
             if (session.Status != BrowserSessionStatus.Valid)
             {
                 var defaultSession = await ChromeSessionScanner.VerifyLoginAsync(
@@ -85,15 +82,15 @@ public partial class SwitchPage : UserControl, IRefreshable
                     !string.IsNullOrWhiteSpace(defaultSession.SessionToken))
                 {
                     var copied = await Task.Run(() => BrowserProfileService.CopyLoginStateToAccount(
-                        account.Login, defaultSession.SessionToken, accountChromeDir), ct).ConfigureAwait(true);
+                        account.Login, defaultSession.SessionToken), ct).ConfigureAwait(true);
                     if (!copied)
                     {
-                        StatusLine.Text = $"原 Chrome 中已确认 {login} 登录，但同步到账号档案失败；本次未切换。请关闭 Chrome 后重试。";
+                        StatusLine.Text = $"原 Chrome 中已确认 {login} 登录，但同步到账号档案失败；本次未切换。请关闭该账号正在使用的 Chrome 后重试。";
                         return;
                     }
 
                     session = await ChromeSessionScanner.VerifyLoginAsync(
-                        accountChromeDir, account.Login, ct).ConfigureAwait(true);
+                        account.ChromeUserDataDir, account.Login, ct).ConfigureAwait(true);
                 }
 
                 if (session.Status is BrowserSessionStatus.Missing or BrowserSessionStatus.Expired)
@@ -139,28 +136,45 @@ public partial class SwitchPage : UserControl, IRefreshable
                 return;
             }
 
-            // --- 3) 浏览器：始终切回同一个日常 Chrome ---
-            // 账号专属目录只作为登录态仓库，不在切换时打开独立浏览器窗口。
-            var br = BrowserProfileService.ApplyToDefaultChrome(accountChromeDir, "Default", "Default", ct);
-            if (!br.Ok)
+            // --- 3) 浏览器：按模式处理 ---
+            if (string.Equals(account.BrowserMode, Models.BrowserModes.Inject, StringComparison.OrdinalIgnoreCase))
             {
-                if (br.NeedCloseChrome)
-                {
-                    // 切换按钮本身完成关闭、写入和重开，避免额外确认步骤。
-                    StatusLine.Text = $"正在关闭日常 Chrome 并切换到 {login}…";
-                    CloseChrome();
-                    br = BrowserProfileService.ApplyToDefaultChrome(accountChromeDir, "Default", "Default", ct);
-                }
+                // 方案 B：把登录态注入到你日常的 Chrome
+                var br = BrowserProfileService.ApplyToDefaultChrome(account.ChromeUserDataDir, "Default", "Default", ct);
                 if (!br.Ok)
                 {
-                    StatusLine.Text = $"浏览器部分未完成：{br.Message}";
-                    return;
+                    if (br.NeedCloseChrome)
+                    {
+                        var dr = MessageBox.Show(
+                            br.Message + "\n\n要我现在帮你关闭 Chrome 吗？（会先保存你的标签页）",
+                            "需要先关闭 Chrome", MessageBoxButton.YesNo, MessageBoxImage.Question);
+                        if (dr == MessageBoxResult.Yes)
+                        {
+                            CloseChrome(account.ChromeUserDataDir);
+                            br = BrowserProfileService.ApplyToDefaultChrome(account.ChromeUserDataDir, "Default", "Default", ct);
+                        }
+                    }
+                    if (!br.Ok)
+                    {
+                        StatusLine.Text = $"浏览器部分未完成：{br.Message}";
+                        return;
+                    }
                 }
+
+                // 注入完成，然后用你的日常 Chrome 打开 github
+                ChromeLauncher.OpenDefaultProfile("https://github.com");
+                App.Store.SetActive(login);
+                StatusLine.Text = $"已切换到 {login}：你常用的 Chrome 已是该账号，提交署名 {account.Email}。";
+                _window.NotifyChanged();
+                return;
             }
 
-            ChromeLauncher.OpenDefaultProfile("https://github.com");
+            // 方案 A：打开该账号专属浏览器窗口
+            ChromeLauncher.Open(account.ChromeUserDataDir, "https://github.com");
+
+            // --- 4) 记录 ---
             App.Store.SetActive(login);
-            StatusLine.Text = $"已切换到 {login}：日常 Chrome 已是该账号，提交署名 {account.Email}。";
+            StatusLine.Text = $"已切换到 {login}：独立浏览器窗口已打开，提交署名为 {account.Email}。";
             _window.NotifyChanged();
         }
         catch (OperationCanceledException)
@@ -178,7 +192,7 @@ public partial class SwitchPage : UserControl, IRefreshable
     }
 
     /// <summary>优雅关闭 Chrome：先正常关闭，再清理残留后台进程。</summary>
-    private static void CloseChrome()
+    private static void CloseChrome(string accountUserDataDir)
     {
         try
         {
@@ -211,7 +225,7 @@ public partial class SwitchPage : UserControl, IRefreshable
                 "Chrome 正在运行，无法安全还原。要我先关闭 Chrome 吗？\n（会先保存你的标签页）",
                 "需要先关闭 Chrome", MessageBoxButton.YesNo, MessageBoxImage.Question);
             if (dr != MessageBoxResult.Yes) return;
-            CloseChrome();
+            CloseChrome("");
         }
 
         var r = BrowserProfileService.Restore();

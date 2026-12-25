@@ -24,7 +24,7 @@ public sealed class BrowserSwitchResult
 ///
 /// 关键前提（已实测）：
 ///  - 各 Chrome 用户目录的 master key 不同，需要解出明文再用目标密钥重加密
-///  - Chrome 运行时会把 cookie 缓存在内存，可能回写覆盖，因此切换时需要先关闭再重开
+///  - Chrome 运行时会把 cookie 缓存在内存，可能回写覆盖，因此切换前建议关闭 Chrome
 ///  - 只动 host_key LIKE '%github%' 的行，绝不碰书签/历史/扩展/密码
 /// </summary>
 public sealed class BrowserProfileService
@@ -72,7 +72,7 @@ public sealed class BrowserProfileService
         var abe = AbeService.Inspect(ud);
         if (abe.State == AbeState.Enabled)
             return "Chrome 已启用 App-Bound 加密，无法直接改写 cookie。" +
-                   "请到「设置」页查看说明。";
+                   "请到「设置」页查看说明，或把该账号改为独立窗口模式。";
 
         if (ChromeCookieStore.TryGetMasterKey(ud) == null)
             return "无法读取 Chrome 的加密密钥（可能权限不足）。";
@@ -167,8 +167,7 @@ public sealed class BrowserProfileService
     /// 把日常 Chrome 的 GitHub 登录态复制进指定账号的隔离目录。
     /// 用于「扫描已登录账号 → 直接导入」：这样该账号窗口打开时就是已登录状态。
     /// </summary>
-    public static bool CopyLoginStateToAccount(
-        string login, string? sessionToken = null, string? targetUserDataDir = null)
+    public static bool CopyLoginStateToAccount(string login, string? sessionToken = null)
     {
         try
         {
@@ -190,9 +189,7 @@ public sealed class BrowserProfileService
             }
 
             // 目标是该账号的隔离目录：需要有自己的 Local State（含独立密钥）
-            var targetRoot = string.IsNullOrWhiteSpace(targetUserDataDir)
-                ? AppPaths.ChromeDirFor(login)
-                : targetUserDataDir;
+            var targetRoot = AppPaths.ChromeDirFor(login);
             var targetProfileDir = Path.Combine(targetRoot, "Default", "Network");
             Directory.CreateDirectory(targetProfileDir);
 
