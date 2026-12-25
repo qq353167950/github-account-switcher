@@ -24,11 +24,8 @@ public partial class MainWindow : Window
         Loaded += (_, _) => ShowPage(NavSwitch);
         StateChanged += (_, _) =>
         {
-            // 用「最小化」按钮时：若用户选了托盘模式，也一并收进托盘
-            if (WindowState == WindowState.Minimized && Prefs.CloseToTray)
-            {
-                MinimizeToTray();
-            }
+            // 最小化时收进托盘，还原时隐藏气泡菜单残留
+            if (_tray != null) _tray.Visible = (WindowState == WindowState.Minimized) || _tray.Visible;
         };
         Closing += MainWindow_Closing;
     }
@@ -87,6 +84,8 @@ public partial class MainWindow : Window
 
         try
         {
+            System.IO.File.AppendAllText(System.IO.Path.Combine(AppPaths.Root, "tray_error.log"),
+                $"{DateTime.Now:HH:mm:ss} closing: hasChoice={Prefs.HasCloseChoice} toTray={Prefs.CloseToTray}\n");
             // 点 X：第一次询问用户偏好；之后按记住的选择执行
             if (!Prefs.HasCloseChoice)
             {
