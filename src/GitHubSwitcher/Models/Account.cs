@@ -7,10 +7,10 @@ namespace GitHubSwitcher.Models;
 /// <summary>浏览器切换方式。</summary>
 public static class BrowserModes
 {
-    /// <summary>把登录态注入到你日常使用的 Chrome（就是桌面图标打开的那个）。</summary>
+    /// <summary>把登录态注入到日常 Chrome；这是当前切换流程使用的模式。</summary>
     public const string Inject = "inject";
 
-    /// <summary>每个账号一个独立的 Chrome 窗口（互不干扰，但书签是另一套）。</summary>
+    /// <summary>历史兼容值。账号独立目录仍用于保存登录态，但切换结果统一回到日常 Chrome。</summary>
     public const string Isolated = "isolated";
 }
 
@@ -26,13 +26,13 @@ public sealed class Account
     /// <summary>提交署名用的邮箱。</summary>
     public string Email { get; set; } = "";
 
-    /// <summary>该账号专属的 Chrome 用户数据目录（绝对路径）。</summary>
+    /// <summary>该账号后台登录态仓库的 Chrome 数据目录（绝对路径）。</summary>
     public string ChromeUserDataDir { get; set; } = "";
 
     /// <summary>GitHub 数字 id，用于生成 noreply 邮箱。</summary>
     public long GitHubId { get; set; }
 
-    /// <summary>浏览器切换方式，见 <see cref="BrowserModes"/>。</summary>
+    /// <summary>历史浏览器模式字段，保留用于读取旧数据。</summary>
     public string BrowserMode { get; set; } = BrowserModes.Inject;
 
     public DateTimeOffset AddedAt { get; set; } = DateTimeOffset.Now;
