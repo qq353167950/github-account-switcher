@@ -31,17 +31,6 @@ public sealed class DetectedSession
     public string? Error { get; set; }
 }
 
-public enum BrowserSessionStatus
-{
-    Valid,
-    Missing,
-    Expired,
-    AccountMismatch,
-    Unavailable
-}
-
-public sealed record BrowserSessionCheck(BrowserSessionStatus Status, string? Login = null, string? Detail = null);
-
 /// <summary>
 /// 从 Chrome 中扫描「已经登录过的 GitHub 账号」。
 ///
@@ -84,15 +73,13 @@ public static class ChromeSessionScanner
     /// 返回空列表表示没找到（可能没登录、或加密方式不支持）。
     /// </summary>
     public static async Task<(List<DetectedSession> sessions, string? error)> ScanAsync(
-        CancellationToken ct = default, string? userDataDir = null)
+        CancellationToken ct = default)
     {
         var result = new List<DetectedSession>();
 
         try
         {
-            var ud = string.IsNullOrWhiteSpace(userDataDir)
-                ? BrowserProfileService.DefaultUserDataDir
-                : userDataDir;
+            var ud = BrowserProfileService.DefaultUserDataDir;
 
             var cap = AbeService.Inspect(ud);
             if (cap.State == AbeState.Enabled)
@@ -150,6 +137,13 @@ public static class ChromeSessionScanner
             {
                 ct.ThrowIfCancellationRequested();
 
+                if (s.IsCurrent && !string.IsNullOrWhiteSpace(currentUser))
+                {
+                    s.Login = currentUser!;
+                    s.Verified = true;
+                    continue;
+                }
+
                 var (login, err) = await ProbeLoginAsync(s.Token, ct).ConfigureAwait(false);
                 s.Login = login ?? "";
                 s.Verified = !string.IsNullOrWhiteSpace(login);
@@ -165,67 +159,6 @@ public static class ChromeSessionScanner
         catch (Exception ex)
         {
             return (result, $"扫描失败：{ex.Message}");
-        }
-    }
-
-    /// <summary>在线确认指定 Chrome 配置中的会话仍有效且属于目标账号。</summary>
-    public static async Task<BrowserSessionCheck> VerifyLoginAsync(
-        string userDataDir, string expectedLogin, CancellationToken ct = default)
-    {
-        try
-        {
-            var abe = AbeService.Inspect(userDataDir);
-            if (abe.State == AbeState.Enabled)
-                return new(BrowserSessionStatus.Unavailable, Detail: "Chrome App-Bound 加密阻止读取会话。");
-
-            var dbPath = ChromeCookieStore.FindCookiesDb(userDataDir);
-            var key = ChromeCookieStore.TryGetMasterKey(userDataDir);
-            if (dbPath == null || key == null)
-                return new(BrowserSessionStatus.Missing, Detail: "该账号的 Chrome 配置中没有可读取的登录数据。");
-
-            var cookies = ChromeCookieStore.ReadGitHubCookies(dbPath);
-            var tokens = new List<string>();
-            var currentToken = DecodeCookieValue(key, cookies, CurrentSessionCookieName);
-            if (!string.IsNullOrWhiteSpace(currentToken)) tokens.Add(currentToken);
-
-            var savedRaw = DecodeCookieValue(key, cookies, SessionCookieName);
-            if (!string.IsNullOrWhiteSpace(savedRaw))
-            {
-                foreach (var segment in Uri.UnescapeDataString(savedRaw).Split('|', StringSplitOptions.RemoveEmptyEntries))
-                {
-                    var separator = segment.IndexOf(':');
-                    if (separator >= 0 && separator < segment.Length - 1)
-                        tokens.Add(segment[(separator + 1)..].Trim());
-                }
-            }
-
-            tokens = tokens.Where(t => !string.IsNullOrWhiteSpace(t)).Distinct(StringComparer.Ordinal).ToList();
-            if (tokens.Count == 0)
-                return new(BrowserSessionStatus.Missing, Detail: "没有找到 GitHub 登录会话。");
-
-            string? mismatch = null;
-            string? probeError = null;
-            foreach (var token in tokens)
-            {
-                ct.ThrowIfCancellationRequested();
-                var (login, error) = await ProbeLoginAsync(token, ct).ConfigureAwait(false);
-                if (string.Equals(login, expectedLogin, StringComparison.OrdinalIgnoreCase))
-                    return new(BrowserSessionStatus.Valid, login);
-                if (!string.IsNullOrWhiteSpace(login)) mismatch = login;
-                else probeError = error;
-            }
-
-            if (mismatch != null)
-                return new(BrowserSessionStatus.AccountMismatch, mismatch,
-                    $"配置中的有效会话属于 {mismatch}，目标账号是 {expectedLogin}。");
-            if (string.Equals(probeError, "会话已失效", StringComparison.Ordinal))
-                return new(BrowserSessionStatus.Expired, Detail: "GitHub 已不接受该登录会话。");
-            return new(BrowserSessionStatus.Unavailable, Detail: probeError ?? "未能确认 GitHub 登录状态。");
-        }
-        catch (OperationCanceledException) { throw; }
-        catch (Exception ex)
-        {
-            return new(BrowserSessionStatus.Unavailable, Detail: ex.Message);
         }
     }
 
@@ -257,13 +190,8 @@ public static class ChromeSessionScanner
             req.Headers.TryAddWithoutValidation("Cookie", $"user_session={token}");
 
             using var resp = await Http.SendAsync(req, ct).ConfigureAwait(false);
-            if ((int)resp.StatusCode == 401)
-                return (null, "会话已失效");
             if (!resp.IsSuccessStatusCode)
                 return (null, $"HTTP {(int)resp.StatusCode}");
-
-            if (string.Equals(resp.RequestMessage?.RequestUri?.AbsolutePath, "/login", StringComparison.OrdinalIgnoreCase))
-                return (null, "会话已失效");
 
             var html = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
 
