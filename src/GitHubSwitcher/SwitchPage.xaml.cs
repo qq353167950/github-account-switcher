@@ -76,20 +76,40 @@ public partial class SwitchPage : UserControl, IRefreshable
                 account.ChromeUserDataDir, account.Login, ct).ConfigureAwait(true);
             if (session.Status != BrowserSessionStatus.Valid)
             {
+                var defaultSession = await ChromeSessionScanner.VerifyLoginAsync(
+                    BrowserProfileService.DefaultUserDataDir, account.Login, ct).ConfigureAwait(true);
+                if (defaultSession.Status == BrowserSessionStatus.Valid &&
+                    !string.IsNullOrWhiteSpace(defaultSession.SessionToken))
+                {
+                    var copied = await Task.Run(() => BrowserProfileService.CopyLoginStateToAccount(
+                        account.Login, defaultSession.SessionToken), ct).ConfigureAwait(true);
+                    if (!copied)
+                    {
+                        StatusLine.Text = $"原 Chrome 中已确认 {login} 登录，但同步到账号档案失败；本次未切换。请关闭该账号正在使用的 Chrome 后重试。";
+                        return;
+                    }
+
+                    session = await ChromeSessionScanner.VerifyLoginAsync(
+                        account.ChromeUserDataDir, account.Login, ct).ConfigureAwait(true);
+                }
+
                 if (session.Status is BrowserSessionStatus.Missing or BrowserSessionStatus.Expired)
                 {
-                    ChromeLauncher.Open(account.ChromeUserDataDir, "https://github.com/login");
-                    StatusLine.Text = $"{session.Detail} 已打开 {login} 的独立 Chrome，请登录 {login} 后返回此处重试切换。";
+                    ChromeLauncher.OpenDefaultProfile("https://github.com/login");
+                    StatusLine.Text = $"{session.Detail} 已在原 Chrome 中打开 GitHub，请登录 {login}，完成后返回此处重试切换。";
+                    return;
                 }
-                else if (session.Status == BrowserSessionStatus.AccountMismatch)
+                if (session.Status == BrowserSessionStatus.AccountMismatch)
                 {
-                    StatusLine.Text = $"账号校验未通过：{session.Detail} 请在独立 Chrome 中切换到 {login} 后重试。";
+                    ChromeLauncher.OpenDefaultProfile("https://github.com/");
+                    StatusLine.Text = $"原 Chrome 中检测到其他账号。请在原 Chrome 切换或登录到 {login}，完成后返回此处重试。";
+                    return;
                 }
-                else
+                if (session.Status != BrowserSessionStatus.Valid)
                 {
                     StatusLine.Text = $"暂时无法确认 {login} 的 GitHub 登录状态：{session.Detail} 本次未执行切换，请检查网络后重试。";
+                    return;
                 }
-                return;
             }
 
             // --- 1) 命令行认证：有 token 就用 gh 注册/切换 ---
