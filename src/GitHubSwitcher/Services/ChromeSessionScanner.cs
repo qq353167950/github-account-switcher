@@ -40,8 +40,7 @@ public enum BrowserSessionStatus
     Unavailable
 }
 
-public sealed record BrowserSessionCheck(
-    BrowserSessionStatus Status, string? Login = null, string? Detail = null, string? SessionToken = null);
+public sealed record BrowserSessionCheck(BrowserSessionStatus Status, string? Login = null, string? Detail = null);
 
 /// <summary>
 /// 从 Chrome 中扫描「已经登录过的 GitHub 账号」。
@@ -211,7 +210,7 @@ public static class ChromeSessionScanner
                 ct.ThrowIfCancellationRequested();
                 var (login, error) = await ProbeLoginAsync(token, ct).ConfigureAwait(false);
                 if (string.Equals(login, expectedLogin, StringComparison.OrdinalIgnoreCase))
-                    return new(BrowserSessionStatus.Valid, login, SessionToken: token);
+                    return new(BrowserSessionStatus.Valid, login);
                 if (!string.IsNullOrWhiteSpace(login)) mismatch = login;
                 else probeError = error;
             }
