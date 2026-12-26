@@ -9,6 +9,19 @@ using System.Threading.Tasks;
 
 namespace GitHubSwitcher.Services;
 
+/// <summary>账号目录会话检查结果。</summary>
+public enum BrowserSessionStatus
+{
+    Valid,
+    Missing,
+    Expired,
+    Mismatch,
+    Unavailable
+}
+
+public sealed record BrowserSessionCheck(
+    BrowserSessionStatus Status, string? Login = null, string? Detail = null, string? SessionToken = null);
+
 /// <summary>浏览器里检测到的一个已登录 GitHub 账号。</summary>
 public sealed class DetectedSession
 {
@@ -159,6 +172,82 @@ public static class ChromeSessionScanner
         catch (Exception ex)
         {
             return (result, $"扫描失败：{ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// 检查某个账号专属 Chrome 目录里的 GitHub 会话是否仍然有效。
+    /// 返回：
+    ///   Valid      —— 会话有效且属于该账号；
+    ///   Expired    —— 会话已失效（GitHub 已不认，需要重新登录）；
+    ///   Missing    —— 目录里没有可用的会话（同样需要重新登录）；
+    ///   Mismatch   —— 会话有效但属于别的账号；
+    ///   Unavailable—— 探测失败（网络/加密等），无法判断。
+    /// </summary>
+    public static async Task<BrowserSessionCheck> CheckAccountSessionAsync(
+        string userDataDir, string expectedLogin, CancellationToken ct = default)
+    {
+        try
+        {
+            var cap = AbeService.Inspect(userDataDir);
+            if (cap.State == AbeState.Enabled)
+                return new(BrowserSessionStatus.Unavailable, Detail: "App-Bound 加密阻止读取会话。");
+
+            var dbPath = ChromeCookieStore.FindCookiesDb(userDataDir);
+            var key = ChromeCookieStore.TryGetMasterKey(userDataDir);
+            if (dbPath == null || key == null)
+                return new(BrowserSessionStatus.Missing, Detail: "该账号目录里没有可读取的登录数据。");
+
+            var cookies = ChromeCookieStore.ReadGitHubCookies(dbPath);
+
+            // 收集候选会话令牌：当前 user_session 优先，其次 saved_user_sessions 里的其它账号令牌
+            var tokens = new List<string>();
+            var currentToken = DecodeCookieValue(key, cookies, CurrentSessionCookieName);
+            if (!string.IsNullOrWhiteSpace(currentToken)) tokens.Add(currentToken!);
+
+            var savedRaw = DecodeCookieValue(key, cookies, SessionCookieName);
+            if (!string.IsNullOrWhiteSpace(savedRaw))
+            {
+                foreach (var seg in Uri.UnescapeDataString(savedRaw!).Split('|', StringSplitOptions.RemoveEmptyEntries))
+                {
+                    var idx = seg.IndexOf(':');
+                    if (idx > 0 && idx < seg.Length - 1)
+                    {
+                        var tok = seg[(idx + 1)..].Trim();
+                        if (tok.Length > 0) tokens.Add(tok);
+                    }
+                }
+            }
+
+            tokens = tokens.Distinct(StringComparer.Ordinal).ToList();
+            if (tokens.Count == 0)
+                return new(BrowserSessionStatus.Missing, Detail: "该账号目录里没有 GitHub 登录会话。");
+
+            string? mismatch = null;
+            string? lastError = null;
+            foreach (var tok in tokens)
+            {
+                ct.ThrowIfCancellationRequested();
+                var (login, err) = await ProbeLoginAsync(tok, ct).ConfigureAwait(false);
+                if (string.Equals(login, expectedLogin, StringComparison.OrdinalIgnoreCase))
+                    return new(BrowserSessionStatus.Valid, login, SessionToken: tok);
+                if (!string.IsNullOrWhiteSpace(login)) mismatch = login;
+                else lastError = err;
+            }
+
+            if (mismatch != null)
+                return new(BrowserSessionStatus.Mismatch, mismatch,
+                    $"目录里的有效会话属于 {mismatch}，而不是 {expectedLogin}。");
+
+            if (string.Equals(lastError, "会话已失效", StringComparison.Ordinal))
+                return new(BrowserSessionStatus.Expired, Detail: "GitHub 不再接受该登录会话（浏览器已自动退出登录）。");
+
+            return new(BrowserSessionStatus.Unavailable, Detail: lastError ?? "无法确认会话状态。");
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex)
+        {
+            return new(BrowserSessionStatus.Unavailable, Detail: ex.Message);
         }
     }
 

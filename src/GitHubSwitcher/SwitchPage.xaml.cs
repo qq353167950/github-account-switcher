@@ -94,6 +94,51 @@ public partial class SwitchPage : UserControl, IRefreshable
                 return;
             }
 
+            // 切换浏览器前，先确认该账号目录里的 GitHub 会话仍然有效。
+            // 浏览器自动退出登录后，cookie 名义上还在但 GitHub 已不认，
+            // 直接切换会「假成功」——页面被踢回登录页。
+            StatusLine.Text = $"正在确认 {login} 的登录状态…";
+            var check = await ChromeSessionScanner.CheckAccountSessionAsync(
+                account.ChromeUserDataDir, account.Login, ct).ConfigureAwait(true);
+            if (check.Status == BrowserSessionStatus.Expired ||
+                check.Status == BrowserSessionStatus.Missing)
+            {
+                var hint = check.Status == BrowserSessionStatus.Expired
+                    ? "GitHub 已不再接受这个账号的浏览器登录（通常是长时间未用自动退出登录）。"
+                    : "该账号目录里没有可用的 GitHub 登录会话。";
+                var dr = MessageBox.Show(
+                    $"{hint}\n\n需要重新登录一次 {login} 才能切换。\n\n" +
+                    "要现在打开该账号的专属窗口去登录吗？\n" +
+                    "登录完成后回到这里再点一次「切换」即可。",
+                    "登录已过期", MessageBoxButton.YesNo, MessageBoxImage.Warning);
+                if (dr == MessageBoxResult.Yes)
+                {
+                    ChromeLauncher.Open(account.ChromeUserDataDir, "https://github.com/login");
+                    StatusLine.Text = $"已打开 {login} 的专属浏览器窗口，请登录后回来重试切换。";
+                }
+                else
+                {
+                    StatusLine.Text = $"{login} 的浏览器登录已过期，未执行切换。";
+                }
+                return;
+            }
+            if (check.Status == BrowserSessionStatus.Mismatch)
+            {
+                StatusLine.Text = $"账号不匹配：{check.Detail} 未执行切换，请重新登录 {login} 后再试。";
+                return;
+            }
+            if (check.Status == BrowserSessionStatus.Unavailable)
+            {
+                var go = MessageBox.Show(
+                    $"无法确认 {login} 的登录状态（{check.Detail}）。\n\n仍然继续切换吗？",
+                    "无法确认登录状态", MessageBoxButton.YesNo, MessageBoxImage.Question);
+                if (go != MessageBoxResult.Yes)
+                {
+                    StatusLine.Text = "已取消切换。";
+                    return;
+                }
+            }
+
             // --- 3) 浏览器：按模式处理 ---
             if (string.Equals(account.BrowserMode, Models.BrowserModes.Inject, StringComparison.OrdinalIgnoreCase))
             {
