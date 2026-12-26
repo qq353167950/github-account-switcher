@@ -190,12 +190,16 @@ public static class ChromeSessionScanner
 
     /// <summary>
     /// 等待用户在专属 Chrome 窗口中完成登录。
-    /// 每 2 秒检查一次：目录里的会话是否已有效且属于目标账号（成功）/
-    /// 该账号专属 Chrome 进程是否还在（不在就说明用户关窗了，立即结束等待）。
+    /// 每 2 秒检查一次：
+    ///   · 优先通过 CDP 读取新登录的 user_session（Chrome 运行时 Cookies 文件被独占锁，
+    ///     只有 CDP 能拿到内存里的新 cookie）；
+    ///   · CDP 不可用时回退读文件（例如刚关掉窗口、文件锁已释放）；
+    ///   · 该账号专属 Chrome 进程是否还在（不在就说明用户关窗了，立即结束等待）。
     /// </summary>
     public static async Task<(LoginWaitResult Result, string? Detail)> WaitForLoginAsync(
         string userDataDir, string expectedLogin, TimeSpan timeout,
         Action<int>? onTick = null,
+        int? cdpPort = null,
         CancellationToken ct = default)
     {
         var deadline = DateTimeOffset.Now + timeout;
@@ -207,7 +211,11 @@ public static class ChromeSessionScanner
             ticks++;
             onTick?.Invoke(ticks);
 
-            // 1) 先探会话（成功就立刻返回，不等下一拍）
+            // 1) 先探会话：优先 CDP（Chrome 开着时文件读不了）
+            if (cdpPort is int port && await CdpLoginMatchesAsync(port, expectedLogin, ct)
+                    .ConfigureAwait(false))
+                return (LoginWaitResult.LoggedIn, expectedLogin);
+
             try
             {
                 var check = await CheckAccountSessionAsync(userDataDir, expectedLogin, ct).ConfigureAwait(false);
@@ -221,6 +229,9 @@ public static class ChromeSessionScanner
             if (!ChromeLauncher.IsProfileInUse(userDataDir))
             {
                 // 关闭前最后再探一次，避免「刚登录完就顺手关窗」被误判
+                if (cdpPort is int p2 && await CdpLoginMatchesAsync(p2, expectedLogin, ct)
+                        .ConfigureAwait(false))
+                    return (LoginWaitResult.LoggedIn, expectedLogin);
                 try
                 {
                     var check = await CheckAccountSessionAsync(userDataDir, expectedLogin, ct).ConfigureAwait(false);
@@ -236,6 +247,27 @@ public static class ChromeSessionScanner
         }
 
         return (LoginWaitResult.Timeout, "等待登录超时。可再点一次「切换」重试，或稍后重试。");
+    }
+
+    /// <summary>通过 CDP 读当前 cookie，校验登录账号是否为目标账号。</summary>
+    private static async Task<bool> CdpLoginMatchesAsync(int port, string expectedLogin, CancellationToken ct)
+    {
+        try
+        {
+            var cookies = await CdpCookieReader.GetCookiesAsync(port, ct).ConfigureAwait(false);
+            if (cookies == null) return false;
+
+            // 关键：不能用 dotcom_user 判断「登录成功」——
+            // 那个 cookie 只是「上次登录的用户名」，会话过期后它仍然在。
+            // 必须拿 user_session 去 GitHub 探针确认真实有效。
+            var session = CdpCookieReader.FindUserSession(cookies);
+            if (string.IsNullOrWhiteSpace(session)) return false;
+
+            var (probed, err) = await ProbeLoginAsync(session, ct).ConfigureAwait(false);
+            return string.Equals(probed, expectedLogin, StringComparison.OrdinalIgnoreCase);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch { return false; }
     }
 
     /// <summary>

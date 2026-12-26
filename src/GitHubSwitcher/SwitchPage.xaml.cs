@@ -135,9 +135,12 @@ public partial class SwitchPage : UserControl, IRefreshable
                 }
 
                 // 打开专属窗口并进入等待状态
+                // 关键：带调试端口启动 —— Chrome 运行时 Cookies 文件被独占锁，
+                // 只有通过 CDP 才能立刻读到刚登录的新 cookie。
+                var cdpPort = ChromeLauncher.FindFreePort();
                 try
                 {
-                    ChromeLauncher.Open(account.ChromeUserDataDir, "https://github.com/login");
+                    ChromeLauncher.Open(account.ChromeUserDataDir, "https://github.com/login", cdpPort);
                 }
                 catch (Exception ex)
                 {
@@ -147,7 +150,7 @@ public partial class SwitchPage : UserControl, IRefreshable
 
                 ShowWait(
                     $"等待你在浏览器窗口里登录 {login}…",
-                    "登录成功后会自动继续切换，请不要关闭该窗口；" +
+                    "登录成功后会自动关闭登录窗口并完成切换，请不要手动关闭它；" +
                     "如果不想继续，关掉那个浏览器窗口或点下方「取消等待」。");
 
                 var (waitResult, waitDetail) = await ChromeSessionScanner.WaitForLoginAsync(
@@ -160,10 +163,11 @@ public partial class SwitchPage : UserControl, IRefreshable
                         Dispatcher.BeginInvoke(new Action(() =>
                         {
                             if (WaitCard.Visibility == Visibility.Visible)
-                                WaitDetail.Text = $"已等待 {n * 2} 秒… 登录成功后会自动继续切换。";
+                                WaitDetail.Text = $"已等待 {n * 2} 秒… 登录成功后会自动完成切换。";
                         }));
                     },
-                    ct).ConfigureAwait(true);
+                    cdpPort: cdpPort,
+                    ct: ct).ConfigureAwait(true);
 
                 HideWait();
 
@@ -183,8 +187,12 @@ public partial class SwitchPage : UserControl, IRefreshable
                     return;
                 }
 
-                // 登录成功：重新确认一次会话（拿到的是新令牌），然后继续往下走
-                StatusLine.Text = $"登录成功，正在确认 {login} 的会话…";
+                // 登录成功：
+                // 1) 自动关掉登录用的专属浏览器窗口（释放 Cookies 文件锁）
+                // 2) 重新确认一次会话（现在能从文件里读到新令牌了）
+                StatusLine.Text = $"登录成功，正在关闭登录窗口并确认 {login} 的会话…";
+                ChromeLauncher.CloseProfileChrome(account.ChromeUserDataDir);
+
                 check = await ChromeSessionScanner.CheckAccountSessionAsync(
                     account.ChromeUserDataDir, account.Login, ct).ConfigureAwait(true);
                 if (check.Status != BrowserSessionStatus.Valid)

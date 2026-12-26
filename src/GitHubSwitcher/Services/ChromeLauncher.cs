@@ -27,17 +27,19 @@ public static class ChromeLauncher
     /// 不同账号用不同 --user-data-dir，Cookie/登录态天然隔离。
     /// 返回启动的 Chrome 进程（可能马上退出，用 FindChromeProcesses 追踪更可靠）。
     /// </summary>
-    public static Process? Open(string userDataDir, string? url = null)
+    public static Process? Open(string userDataDir, string? url = null, int? debugPort = null)
     {
         var chrome = FindChrome()
             ?? throw new InvalidOperationException(
                 "未找到 Chrome。请安装 Google Chrome，或把 chrome.exe 放到标准路径。");
 
         Directory.CreateDirectory(userDataDir);
-
         var args = $"--user-data-dir=\"{userDataDir}\" " +
                    "--no-first-run --no-default-browser-check " +
                    "--disable-features=Translate,ChromeWhatsNewUI";
+        // 调试端口：等待登录时 Chrome 会把 Cookies 数据库锁住，只有 CDP 能读到新 cookie
+        if (debugPort is int dp && dp > 0)
+            args += $" --remote-debugging-port={dp} --remote-allow-origins=*";
         if (!string.IsNullOrWhiteSpace(url))
             args += $" \"{url}\"";
 
@@ -93,6 +95,55 @@ public static class ChromeLauncher
             return any;
         }
         catch { return false; }
+    }
+
+    /// <summary>
+    /// 关闭占用指定 user-data-dir 的 Chrome 进程（先礼后兵）。
+    /// 用于「登录完成后自动关掉登录用的专属浏览器窗口」。
+    /// </summary>
+    public static void CloseProfileChrome(string userDataDir)
+    {
+        try
+        {
+            var list = FindProcessesForUserDataDir(userDataDir);
+            if (list.Count == 0) return;
+
+            // 1) 先温和关闭（CloseMainWindow 会触发 Chrome 正常退出并清理 cookie 库）
+            foreach (var p in list)
+            {
+                try { if (p.MainWindowHandle != IntPtr.Zero) p.CloseMainWindow(); } catch { }
+            }
+
+            for (int i = 0; i < 30; i++)
+            {
+                Thread.Sleep(150);
+                var still = FindProcessesForUserDataDir(userDataDir);
+                var any = still.Count > 0;
+                foreach (var p in still) { try { p.Dispose(); } catch { } }
+                if (!any) break;
+            }
+
+            // 2) 还赖着就强杀
+            var left = FindProcessesForUserDataDir(userDataDir);
+            foreach (var p in left)
+            {
+                try { p.Kill(); p.WaitForExit(2000); } catch { }
+                try { p.Dispose(); } catch { }
+            }
+            foreach (var p in list) { try { p.Dispose(); } catch { } }
+        }
+        catch { }
+    }
+
+    /// <summary>取一个当前空闲的本地端口（给 Chrome 的 --remote-debugging-port 用）。</summary>
+    public static int FindFreePort()
+    {
+        var listener = new System.Net.Sockets.TcpListener(
+            System.Net.IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+        listener.Stop();
+        return port;
     }
 
     /// <summary>
