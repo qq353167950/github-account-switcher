@@ -25,8 +25,9 @@ public static class ChromeLauncher
     /// <summary>
     /// 用指定账号专属的数据目录打开 Chrome（方案 A：独立窗口）。
     /// 不同账号用不同 --user-data-dir，Cookie/登录态天然隔离。
+    /// 返回启动的 Chrome 进程（可能马上退出，用 FindChromeProcesses 追踪更可靠）。
     /// </summary>
-    public static void Open(string userDataDir, string? url = null)
+    public static Process? Open(string userDataDir, string? url = null)
     {
         var chrome = FindChrome()
             ?? throw new InvalidOperationException(
@@ -40,7 +41,58 @@ public static class ChromeLauncher
         if (!string.IsNullOrWhiteSpace(url))
             args += $" \"{url}\"";
 
-        Process.Start(new ProcessStartInfo(chrome, args) { UseShellExecute = false });
+        return Process.Start(new ProcessStartInfo(chrome, args) { UseShellExecute = false });
+    }
+
+    /// <summary>找出正在使用指定 user-data-dir 的 Chrome 进程（主进程或子进程）。</summary>
+    public static List<Process> FindProcessesForUserDataDir(string userDataDir)
+    {
+        var result = new List<Process>();
+        var marker = userDataDir.TrimEnd('\\', '"');
+        foreach (var p in Process.GetProcessesByName("chrome"))
+        {
+            try
+            {
+                // 进程命令行里带 --user-data-dir="<path>"；WMI 太慢，这里读不清就跳过
+                var cmd = GetCommandLine(p.Id);
+                if (cmd != null && cmd.Contains(marker, StringComparison.OrdinalIgnoreCase))
+                    result.Add(p);
+                else
+                    p.Dispose();
+            }
+            catch { try { p.Dispose(); } catch { } }
+        }
+        return result;
+    }
+
+    /// <summary>读取进程命令行（通过 WMI/CIM）。失败返回 null。</summary>
+    public static string? GetCommandLine(int pid)
+    {
+        try
+        {
+            var query = $"SELECT CommandLine FROM Win32_Process WHERE ProcessId = {pid}";
+            using var searcher = new System.Management.ManagementObjectSearcher(query);
+            foreach (var mo in searcher.Get())
+            {
+                var cl = mo["CommandLine"]?.ToString();
+                if (!string.IsNullOrEmpty(cl)) return cl;
+            }
+        }
+        catch { }
+        return null;
+    }
+
+    /// <summary>判断指定 user-data-dir 是否还有 Chrome 进程在使用。</summary>
+    public static bool IsProfileInUse(string userDataDir)
+    {
+        try
+        {
+            var list = FindProcessesForUserDataDir(userDataDir);
+            var any = list.Count > 0;
+            foreach (var p in list) { try { p.Dispose(); } catch { } }
+            return any;
+        }
+        catch { return false; }
     }
 
     /// <summary>

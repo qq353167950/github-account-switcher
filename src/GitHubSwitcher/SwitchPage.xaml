@@ -64,6 +64,22 @@
         </StackPanel>
 
         <StackPanel Grid.Row="2" Margin="0,12,0,0">
+            <!-- 等待登录中：后台轮询会话，登录完成自动继续 -->
+            <Border x:Name="WaitCard" Background="#EAF3FD" CornerRadius="8"
+                    Padding="14,12" Margin="0,0,0,8" Visibility="Collapsed">
+                <StackPanel>
+                    <TextBlock x:Name="WaitTitle" FontWeight="SemiBold" FontSize="13"/>
+                    <TextBlock x:Name="WaitDetail" Style="{StaticResource Sub}" Margin="0,4,0,0"
+                               TextWrapping="Wrap"/>
+                    <ProgressBar x:Name="WaitProgress" Height="4" Margin="0,8,0,0"
+                                 IsIndeterminate="True"/>
+                    <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                        <Button x:Name="CancelWaitBtn" Content="取消等待" Style="{StaticResource GhostButton}"
+                                Click="CancelWait_Click"/>
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
             <Border Background="{StaticResource CodeBgBrush}" CornerRadius="8" Padding="14,11">
                 <TextBlock x:Name="StatusLine" Style="{StaticResource Sub}" Text="就绪。"/>
             </Border>

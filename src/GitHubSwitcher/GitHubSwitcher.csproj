@@ -8,7 +8,7 @@
     <UseWPF>true</UseWPF>
     <AssemblyName>GitHubSwitcher</AssemblyName>
     <RootNamespace>GitHubSwitcher</RootNamespace>
-    <Version>1.4.7</Version>
+    <Version>1.4.8</Version>
     <Product>GitHub 账号切换器</Product>
     <AssemblyTitle>GitHub 账号切换器</AssemblyTitle>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
@@ -25,6 +25,11 @@
   <ItemGroup>
     <!-- 托盘图标需要 WinForms（NotifyIcon），不用隐式 using，避免与 WPF 类型冲突 -->
     <FrameworkReference Include="Microsoft.WindowsDesktop.App.WindowsForms" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 读取 Chrome 进程命令行，用来确认「我要等的那个账号窗口」是否还开着 -->
+    <PackageReference Include="System.Management" Version="8.0.0" />
   </ItemGroup>
 
 </Project>

@@ -16,6 +16,9 @@ public partial class SwitchPage : UserControl, IRefreshable
     private readonly ObservableCollection<AccountRow> _rows = new();
     private CancellationTokenSource? _cts;
 
+    /// <summary>正在切换或等待登录中：期间禁用所有切换按钮，防止误点。</summary>
+    private bool _switching;
+
     public SwitchPage(MainWindow window)
     {
         InitializeComponent();
@@ -42,12 +45,22 @@ public partial class SwitchPage : UserControl, IRefreshable
         var empty = _rows.Count == 0;
         EmptyState.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
         AccountList.Visibility = empty ? Visibility.Collapsed : Visibility.Visible;
-        StatusLine.Text = empty
-            ? "先在「添加账号」里登录一个 GitHub 账号。"
-            : $"共 {_rows.Count} 个账号。";
+        if (!_switching)
+            StatusLine.Text = empty
+                ? "先在「添加账号」里登录一个 GitHub 账号。"
+                : $"共 {_rows.Count} 个账号。";
 
-        // 备份存在时显示「还原」入口
+        UpdateButtonState();
         UpdateRestoreCard();
+    }
+
+    /// <summary>统一切换按钮的可用状态：切换/等待期间全部禁用。</summary>
+    private void UpdateButtonState()
+    {
+        if (AccountList.ItemsSource is not IEnumerable<AccountRow>) return;
+        // 通过可视化树找按钮比较繁琐，直接在 Switch_Click 里过滤 + 这里设置一个全局开关即可。
+        // 这里用 IsEnabled 绑定到容器：把 ListBox 整体禁用会更彻底。
+        AccountList.IsEnabled = !_switching;
     }
 
     private void AccountList_SelectionChanged(object sender, SelectionChangedEventArgs e) { }
@@ -57,6 +70,7 @@ public partial class SwitchPage : UserControl, IRefreshable
     private async void Switch_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button btn || btn.Tag is not string login) return;
+        if (_switching) return;
 
         var account = App.Store.Data.Find(login);
         if (account == null) return;
@@ -65,7 +79,9 @@ public partial class SwitchPage : UserControl, IRefreshable
         _cts = new CancellationTokenSource();
         var ct = _cts.Token;
 
+        _switching = true;
         btn.IsEnabled = false;
+        UpdateButtonState();
         StatusLine.Text = $"正在切换到 {login}…";
 
         try
@@ -94,40 +110,96 @@ public partial class SwitchPage : UserControl, IRefreshable
                 return;
             }
 
-            // 切换浏览器前，先确认该账号目录里的 GitHub 会话仍然有效。
-            // 浏览器自动退出登录后，cookie 名义上还在但 GitHub 已不认，
-            // 直接切换会「假成功」——页面被踢回登录页。
+            // --- 3) 会话有效性确认（过期则进入「等用户登录」流程） ---
             StatusLine.Text = $"正在确认 {login} 的登录状态…";
             var check = await ChromeSessionScanner.CheckAccountSessionAsync(
                 account.ChromeUserDataDir, account.Login, ct).ConfigureAwait(true);
+
             if (check.Status == BrowserSessionStatus.Expired ||
                 check.Status == BrowserSessionStatus.Missing)
             {
                 var hint = check.Status == BrowserSessionStatus.Expired
                     ? "GitHub 已不再接受这个账号的浏览器登录（通常是长时间未用自动退出登录）。"
                     : "该账号目录里没有可用的 GitHub 登录会话。";
+
                 var dr = MessageBox.Show(
                     $"{hint}\n\n需要重新登录一次 {login} 才能切换。\n\n" +
                     "要现在打开该账号的专属窗口去登录吗？\n" +
-                    "登录完成后回到这里再点一次「切换」即可。",
+                    "登录完成后会自动继续切换，无需手动重试。",
                     "登录已过期", MessageBoxButton.YesNo, MessageBoxImage.Warning);
-                if (dr == MessageBoxResult.Yes)
+
+                if (dr != MessageBoxResult.Yes)
+                {
+                    StatusLine.Text = $"{login} 的登录已过期，未执行切换。";
+                    return;
+                }
+
+                // 打开专属窗口并进入等待状态
+                try
                 {
                     ChromeLauncher.Open(account.ChromeUserDataDir, "https://github.com/login");
-                    StatusLine.Text = $"已打开 {login} 的专属浏览器窗口，请登录后回来重试切换。";
                 }
-                else
+                catch (Exception ex)
                 {
-                    StatusLine.Text = $"{login} 的浏览器登录已过期，未执行切换。";
+                    StatusLine.Text = $"无法打开登录窗口：{ex.Message}";
+                    return;
                 }
-                return;
+
+                ShowWait(
+                    $"等待你在浏览器窗口里登录 {login}…",
+                    "登录成功后会自动继续切换，请不要关闭该窗口；" +
+                    "如果不想继续，关掉那个浏览器窗口或点下方「取消等待」。");
+
+                var (waitResult, waitDetail) = await ChromeSessionScanner.WaitForLoginAsync(
+                    account.ChromeUserDataDir, account.Login,
+                    TimeSpan.FromMinutes(5),
+                    onTick: n =>
+                    {
+                        // onTick 在后台线程触发，必须切回 UI 线程更新控件
+                        if (ct.IsCancellationRequested) return;
+                        Dispatcher.BeginInvoke(new Action(() =>
+                        {
+                            if (WaitCard.Visibility == Visibility.Visible)
+                                WaitDetail.Text = $"已等待 {n * 2} 秒… 登录成功后会自动继续切换。";
+                        }));
+                    },
+                    ct).ConfigureAwait(true);
+
+                HideWait();
+
+                if (waitResult == ChromeSessionScanner.LoginWaitResult.BrowserClosed)
+                {
+                    StatusLine.Text = $"登录窗口已关闭，已取消等待。{login} 仍未登录，本次未切换。";
+                    return;
+                }
+                if (waitResult == ChromeSessionScanner.LoginWaitResult.Timeout)
+                {
+                    StatusLine.Text = $"等待登录超时（5 分钟），已取消等待。{login} 的登录可能未完成，请重试。";
+                    return;
+                }
+                if (waitResult == ChromeSessionScanner.LoginWaitResult.Cancelled)
+                {
+                    StatusLine.Text = "已取消等待。";
+                    return;
+                }
+
+                // 登录成功：重新确认一次会话（拿到的是新令牌），然后继续往下走
+                StatusLine.Text = $"登录成功，正在确认 {login} 的会话…";
+                check = await ChromeSessionScanner.CheckAccountSessionAsync(
+                    account.ChromeUserDataDir, account.Login, ct).ConfigureAwait(true);
+                if (check.Status != BrowserSessionStatus.Valid)
+                {
+                    StatusLine.Text =
+                        $"登录窗口已关闭，但 {login} 的登录似乎没有完成（{check.Detail}）。本次未切换，请再试一次。";
+                    return;
+                }
             }
-            if (check.Status == BrowserSessionStatus.Mismatch)
+            else if (check.Status == BrowserSessionStatus.Mismatch)
             {
                 StatusLine.Text = $"账号不匹配：{check.Detail} 未执行切换，请重新登录 {login} 后再试。";
                 return;
             }
-            if (check.Status == BrowserSessionStatus.Unavailable)
+            else if (check.Status == BrowserSessionStatus.Unavailable)
             {
                 var go = MessageBox.Show(
                     $"无法确认 {login} 的登录状态（{check.Detail}）。\n\n仍然继续切换吗？",
@@ -139,7 +211,7 @@ public partial class SwitchPage : UserControl, IRefreshable
                 }
             }
 
-            // --- 3) 浏览器：按模式处理 ---
+            // --- 4) 浏览器：按模式处理 ---
             if (string.Equals(account.BrowserMode, Models.BrowserModes.Inject, StringComparison.OrdinalIgnoreCase))
             {
                 // 方案 B：把登录态注入到你日常的 Chrome
@@ -175,24 +247,54 @@ public partial class SwitchPage : UserControl, IRefreshable
             // 方案 A：打开该账号专属浏览器窗口
             ChromeLauncher.Open(account.ChromeUserDataDir, "https://github.com");
 
-            // --- 4) 记录 ---
+            // --- 5) 记录 ---
             App.Store.SetActive(login);
             StatusLine.Text = $"已切换到 {login}：独立浏览器窗口已打开，提交署名为 {account.Email}。";
             _window.NotifyChanged();
         }
         catch (OperationCanceledException)
         {
+            HideWait();
             StatusLine.Text = "已取消。";
         }
         catch (Exception ex)
         {
+            HideWait();
             StatusLine.Text = $"切换失败：{ex.Message}";
         }
         finally
         {
+            _switching = false;
             btn.IsEnabled = true;
+            UpdateButtonState();
         }
     }
+
+    // ---------------------------------------------------------------- 等待 UI
+
+    private void ShowWait(string title, string detail)
+    {
+        WaitTitle.Text = title;
+        WaitDetail.Text = detail;
+        WaitProgress.IsIndeterminate = true;
+        WaitCard.Visibility = Visibility.Visible;
+        CancelWaitBtn.IsEnabled = true;
+    }
+
+    private void HideWait()
+    {
+        WaitProgress.IsIndeterminate = false;
+        WaitCard.Visibility = Visibility.Collapsed;
+    }
+
+    private void CancelWait_Click(object sender, RoutedEventArgs e)
+    {
+        _cts?.Cancel();
+        CancelWaitBtn.IsEnabled = false;
+        WaitDetail.Text = "正在取消…";
+    }
+
+    // ---------------------------------------------------------------- 关闭/还原
 
     /// <summary>优雅关闭 Chrome：先正常关闭，再清理残留后台进程。</summary>
     private static void CloseChrome(string accountUserDataDir)

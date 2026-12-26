@@ -175,6 +175,69 @@ public static class ChromeSessionScanner
         }
     }
 
+    /// <summary>等待登录的结果。</summary>
+    public enum LoginWaitResult
+    {
+        /// <summary>登录成功，会话已刷新。</summary>
+        LoggedIn,
+        /// <summary>用户在浏览器里关闭了窗口，放弃登录。</summary>
+        BrowserClosed,
+        /// <summary>等待超时（默认 5 分钟）。</summary>
+        Timeout,
+        /// <summary>被调用方取消。</summary>
+        Cancelled,
+    }
+
+    /// <summary>
+    /// 等待用户在专属 Chrome 窗口中完成登录。
+    /// 每 2 秒检查一次：目录里的会话是否已有效且属于目标账号（成功）/
+    /// 该账号专属 Chrome 进程是否还在（不在就说明用户关窗了，立即结束等待）。
+    /// </summary>
+    public static async Task<(LoginWaitResult Result, string? Detail)> WaitForLoginAsync(
+        string userDataDir, string expectedLogin, TimeSpan timeout,
+        Action<int>? onTick = null,
+        CancellationToken ct = default)
+    {
+        var deadline = DateTimeOffset.Now + timeout;
+        int ticks = 0;
+
+        while (DateTimeOffset.Now < deadline)
+        {
+            ct.ThrowIfCancellationRequested();
+            ticks++;
+            onTick?.Invoke(ticks);
+
+            // 1) 先探会话（成功就立刻返回，不等下一拍）
+            try
+            {
+                var check = await CheckAccountSessionAsync(userDataDir, expectedLogin, ct).ConfigureAwait(false);
+                if (check.Status == BrowserSessionStatus.Valid)
+                    return (LoginWaitResult.LoggedIn, check.Login);
+            }
+            catch (OperationCanceledException) { throw; }
+            catch { /* 探测失败不算失败，继续等 */ }
+
+            // 2) 浏览器还开着吗？关了就直接结束（用户放弃了登录）
+            if (!ChromeLauncher.IsProfileInUse(userDataDir))
+            {
+                // 关闭前最后再探一次，避免「刚登录完就顺手关窗」被误判
+                try
+                {
+                    var check = await CheckAccountSessionAsync(userDataDir, expectedLogin, ct).ConfigureAwait(false);
+                    if (check.Status == BrowserSessionStatus.Valid)
+                        return (LoginWaitResult.LoggedIn, check.Login);
+                }
+                catch (OperationCanceledException) { throw; }
+                catch { }
+                return (LoginWaitResult.BrowserClosed, "登录窗口已关闭，已取消等待。");
+            }
+
+            await Task.Delay(2000, ct).ConfigureAwait(false);
+        }
+
+        return (LoginWaitResult.Timeout, "等待登录超时。可再点一次「切换」重试，或稍后重试。");
+    }
+
     /// <summary>
     /// 检查某个账号专属 Chrome 目录里的 GitHub 会话是否仍然有效。
     /// 返回：
